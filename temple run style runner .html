@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Temple Run — Style Endless Runner (Demo)</title>
+  <style>
+    /* Basic reset */
+    *{box-sizing:border-box;margin:0;padding:0}
+    html,body{height:100%;font-family:Inter,system-ui,Arial;background:#111;color:#fff}
+    #game-wrap{display:grid;grid-template-columns:1fr 320px;gap:16px;align-items:start;padding:16px;height:100vh}
+
+    /* Game canvas area */
+    #stage{background:linear-gradient(#3b2e1f,#1b1209);border-radius:12px;position:relative;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.7)}
+    canvas{display:block;width:100%;height:100%}
+
+    /* UI panel */
+    .panel{background:linear-gradient(180deg,#0f1724,#071029);padding:14px;border-radius:12px;height:100%;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+    h1{font-size:18px;margin-bottom:8px}
+    .stat{font-size:14px;margin:6px 0}
+    .controls{margin-top:12px}
+    .btn{display:inline-block;padding:8px 12px;border-radius:8px;background:#1f2937;border:1px solid rgba(255,255,255,.04);cursor:pointer;margin-right:8px}
+    .hint{font-size:12px;color:#9aa6b2;margin-top:10px}
+
+    /* small helper styles */
+    .big{font-size:28px;font-weight:700}
+    .muted{color:#9aa6b2}
+
+    /* accessibility focus */
+    .btn:focus{outline:2px solid rgba(255,255,255,.12)}
+
+    @media (max-width:900px){#game-wrap{grid-template-columns:1fr;grid-auto-rows:1fr} .panel{height:auto}}
+  </style>
+</head>
+<body>
+  <div id="game-wrap">
+    <div id="stage">
+      <canvas id="gameCanvas" width="900" height="600"></canvas>
+    </div>
+
+    <div class="panel">
+      <h1>Temple-Run Style — Demo</h1>
+      <div class="stat">Score: <span id="score" class="big">0</span></div>
+      <div class="stat">Speed: <span id="spd">1.0</span>x</div>
+      <div class="stat">High score: <span id="high">0</span></div>
+
+      <div class="controls">
+        <button id="startBtn" class="btn">Start</button>
+        <button id="pauseBtn" class="btn">Pause</button>
+        <button id="resetBtn" class="btn">Reset</button>
+      </div>
+
+      <div class="hint">
+        Controls: Arrow keys or A/D to change lane, Up to jump, Down to slide. Touch: tap left/right to change lane, swipe up/down for actions.
+      </div>
+
+      <div style="margin-top:12px;font-size:13px" class="muted">This is a small, single-file demo. Feel free to open the file locally and play. It's intentionally simple and asset-free.</div>
+    </div>
+  </div>
+
+  <script>
+  // Temple-run style endless runner demo
+  // Single-file, no assets. Uses canvas and simple shapes.
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  let W = canvas.width; let H = canvas.height;
+
+  // UI elements
+  const scoreEl = document.getElementById('score');
+  const spdEl = document.getElementById('spd');
+  const highEl = document.getElementById('high');
+  const startBtn = document.getElementById('startBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const resetBtn = document.getElementById('resetBtn');
+
+  // Game variables
+  let running = false;
+  let paused = false;
+  let score = 0;
+  let high = localStorage.getItem('tr_high') || 0;
+  highEl.textContent = high;
+
+  // lanes: left(0), center(1), right(2)
+  const lanesX = [W*0.28, W*0.5, W*0.72];
+  const groundY = H*0.78;
+
+  // Player
+  const player = {
+    lane:1,
+    x: lanesX[1],
+    y: groundY - 60,
+    width: 40,
+    height: 60,
+    vy:0,
+    jumping:false,
+    sliding:false,
+    slideTimer:0
+  };
+
+  // Obstacles array
+  let obstacles = [];
+  let obstacleTimer = 0;
+  let obstacleInterval = 1000; // ms
+
+  // Speed / difficulty
+  let speedMultiplier = 1.0;
+  const baseSpeed = 3; // world scroll speed
+  let lastTime = 0;
+
+  // Touch handling
+  let touchStart = null;
+
+  function spawnObstacle(){
+    // random lane, type
+    const lane = Math.floor(Math.random()*3);
+    const type = Math.random() < 0.65 ? 'pillar' : 'low'; // pillar: tall obstacle to jump over, low: you must slide under
+    const size = type === 'pillar' ? {w:50,h:80} : {w:60,h:30};
+    const obs = {
+      lane,
+      x: W + 80,
+      y: groundY - size.h,
+      w: size.w,
+      h: size.h,
+      type,
+      passed:false
+    };
+    obstacles.push(obs);
+  }
+
+  function resetGame(){
+    running = false; paused = false;
+    score = 0; speedMultiplier = 1.0; obstacles = []; obstacleTimer = 0;
+    player.lane = 1; player.x = lanesX[1]; player.y = groundY - player.height; player.vy = 0; player.jumping=false; player.sliding=false; player.slideTimer=0;
+    scoreEl.textContent = score; spdEl.textContent = speedMultiplier.toFixed(2);
+  }
+
+  function startGame(){
+    if(running) return; running = true; paused = false;
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function togglePause(){
+    if(!running) return; paused = !paused; if(!paused){ lastTime = performance.now(); requestAnimationFrame(loop);} 
+  }
+
+  function gameOver(){
+    running = false;
+    if(score > high){ high = score; localStorage.setItem('tr_high', high); highEl.textContent = high; }
+    alert('Game Over! Score: '+score+'\nPress Start to play again.');
+    resetGame();
+  }
+
+  function update(dt){
+    // increase difficulty over time
+    score += Math.floor(dt * 0.01 * speedMultiplier);
+    if(score % 500 === 0) speedMultiplier = 1 + score/2000;
+
+    // update UI
+    scoreEl.textContent = score;
+    spdEl.textContent = speedMultiplier.toFixed(2);
+
+    // spawn obstacles
+    obstacleTimer += dt;
+    const interval = Math.max(650, obstacleInterval - score*0.1);
+    if(obstacleTimer > interval){ spawnObstacle(); obstacleTimer = 0; }
+
+    // player physics
+    if(player.jumping){
+      player.vy += 0.0025 * dt; // gravity
+      player.y += player.vy * dt * 0.06;
+      if(player.y >= groundY - (player.sliding ? player.height/2 : player.height)){
+        player.y = groundY - (player.sliding ? player.height/2 : player.height);
+        player.jumping = false; player.vy = 0;
+      }
+    }
+
+    if(player.sliding){
+      player.slideTimer -= dt;
+      if(player.slideTimer <= 0){ player.sliding=false; player.height=60; player.y = groundY - player.height; }
+    }
+
+    // obstacles move
+    for(let i=obstacles.length-1;i>=0;i--){
+      const ob = obstacles[i];
+      ob.x -= baseSpeed * speedMultiplier * dt * 0.06;
+      // check passed to increase score
+      if(!ob.passed && ob.x + ob.w < player.x - 10){ score += 25; ob.passed = true; }
+      // remove off-screen
+      if(ob.x + ob.w < -100) obstacles.splice(i,1);
+      // collision
+      const obRect = {x: ob.x - ob.w/2 + (lanesX[ob.lane]-W*0.5), y: ob.y, w: ob.w, h: ob.h};
+      // we draw with lanes mapped visually; collision use lane check
+      if(ob.lane === player.lane){
+        // compute player rect
+        const pW = player.width; const pH = player.height;
+        const pX = player.x - pW/2; const pY = player.y;
+        if(pX < ob.x + ob.w && pX + pW > ob.x && pY < ob.y + ob.h && pY + pH > ob.y){
+          // collision rules: if obstacle is low and player is jumping high, safe; if pillar and player sliding, safe only if pillar is high enough
+          if(ob.type === 'low'){
+            // low obstacle — must jump over
+            if(player.jumping && (player.y + player.height) < ob.y + 8){
+              // safe
+            } else { gameOver(); }
+          } else {
+            // pillar — must slide under or jump over if tall
+            if(player.sliding){
+              // sliding reduces height; if slide height < obstacle bottom then safe
+              // we'll assume sliding makes player short
+            } else if(player.jumping && (player.y + player.height) < ob.y + 8){
+              // jumped over
+            } else { gameOver(); }
+          }
+        }
+      }
+    }
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+
+    // draw distant background (temple pillars)
+    const grad = ctx.createLinearGradient(0,0,0,H);
+    grad.addColorStop(0,'rgba(255,255,255,0.02)');
+    grad.addColorStop(1,'rgba(0,0,0,0.3)');
+    ctx.fillStyle = grad; ctx.fillRect(0,0,W,H);
+
+    // draw path
+    const pathTop = H*0.25; const pathBottom = groundY + 20;
+    ctx.fillStyle = '#6b4930';
+    const pathW = W*0.8; const pathX = W*0.1;
+    ctx.beginPath();
+    ctx.moveTo(pathX, pathBottom);
+    ctx.lineTo(pathX + pathW, pathBottom);
+    ctx.lineTo(pathX + pathW*0.75, pathTop);
+    ctx.lineTo(pathX + pathW*0.25, pathTop);
+    ctx.closePath(); ctx.fill();
+
+    // lane markers
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 2;
+    for(let i=0;i<3;i++){
+      const lx = lanesX[i];
+      ctx.beginPath(); ctx.moveTo(lx, pathTop+6); ctx.lineTo(lx, pathBottom-6); ctx.stroke();
+    }
+
+    // draw obstacles
+    for(const ob of obstacles){
+      const lx = lanesX[ob.lane];
+      const drawX = ob.x - (W*0.5 - lx);
+      ctx.save();
+      if(ob.type === 'pillar'){
+        // pillar — tall block
+        ctx.fillStyle = '#2f2d2b';
+        ctx.fillRect(drawX - ob.w/2, ob.y, ob.w, ob.h);
+        // decorative top
+        ctx.fillStyle = '#47382e'; ctx.fillRect(drawX - ob.w/2 - 6, ob.y - 12, ob.w+12, 12);
+      } else {
+        // low barrier
+        ctx.fillStyle = '#3b3a36';
+        ctx.fillRect(drawX - ob.w/2, ob.y, ob.w, ob.h);
+      }
+      ctx.restore();
+    }
+
+    // draw player
+    ctx.save();
+    const pX = player.x - player.width/2; const pY = player.y;
+    ctx.translate(pX + player.width/2, pY + player.height/2);
+    // body
+    ctx.fillStyle = '#ffd166';
+    ctx.fillRect(-player.width/2, -player.height/2, player.width, player.height);
+    // head
+    ctx.fillStyle = '#ff9f1c';
+    ctx.fillRect(-player.width/2, -player.height/2 - 14, player.width, 18);
+    // shadow
+    ctx.restore();
+
+    // HUD subtle
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(12,12,140,40);
+  }
+
+  function loop(ts){
+    if(!running || paused) return;
+    const dt = ts - lastTime; lastTime = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // Input
+  window.addEventListener('keydown', e => {
+    if(!running) return;
+    if(e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') moveLeft();
+    if(e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') moveRight();
+    if(e.key === 'ArrowUp' || e.key.toLowerCase() === 'w') jump();
+    if(e.key === 'ArrowDown' || e.key.toLowerCase() === 's') slide();
+  });
+
+  startBtn.addEventListener('click', ()=>{ if(!running) startGame(); else { resetGame(); startGame(); } });
+  pauseBtn.addEventListener('click', ()=>{ togglePause(); });
+  resetBtn.addEventListener('click', ()=>{ resetGame(); });
+
+  function moveLeft(){ if(player.lane > 0){ player.lane--; player.x = lanesX[player.lane]; }}
+  function moveRight(){ if(player.lane < 2){ player.lane++; player.x = lanesX[player.lane]; }}
+
+  function jump(){ if(player.jumping || player.sliding) return; player.jumping = true; player.vy = -0.9; }
+  function slide(){ if(player.jumping || player.sliding) return; player.sliding = true; player.slideTimer = 700; player.height = 30; player.y = groundY - player.height; }
+
+  // Touch gestures (simple)
+  canvas.addEventListener('touchstart', e=>{
+    const t = e.touches[0]; touchStart = {x:t.clientX,y:t.clientY,time:Date.now()};
+  });
+  canvas.addEventListener('touchend', e=>{
+    if(!touchStart) return; const t = e.changedTouches[0]; const dx = t.clientX - touchStart.x; const dy = t.clientY - touchStart.y; const dt = Date.now()-touchStart.time; touchStart = null;
+    if(Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy)){
+      if(dx < 0) moveLeft(); else moveRight();
+    } else if(Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)){
+      if(dy < 0) jump(); else slide();
+    } else {
+      // tap: jump
+      jump();
+    }
+  });
+
+  // resize handling to keep canvas aspect ratio and lane positions
+  function resize(){
+    const wrap = document.getElementById('stage');
+    const rect = wrap.getBoundingClientRect();
+    canvas.width = Math.max(600, rect.width);
+    canvas.height = Math.max(360, Math.round(rect.height));
+    W = canvas.width; H = canvas.height; lanesX[0] = W*0.28; lanesX[1] = W*0.5; lanesX[2] = W*0.72; player.x = lanesX[player.lane];
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // initialize
+  resetGame();
+
+  // draw initial frame
+  draw();
+  </script>
+</body>
+</html>
